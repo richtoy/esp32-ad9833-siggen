@@ -181,6 +181,12 @@
       <span class="mono" id="lvlVal"></span>
       <label class="inline" title="Fold many cycles of a repeating signal into one - shows waveforms far above the real sample rate"><input type="checkbox" id="ets"> Equivalent-time (ETS)</label>
     </div>
+    <div class="row wrap">
+      <label title="Keep the maximum of every frequency bin, or only the three biggest peaks seen">FFT peak hold <select id="fftHold">
+        <option value="off">Off</option><option value="all">All</option><option value="peaks">3 biggest</option></select></label>
+      <label class="inline" title="Keep the highest and lowest value seen at each point of the trace"><input type="checkbox" id="scopeHold"> Scope peak hold</label>
+      <button id="holdClear">Clear hold</button>
+    </div>
     <div class="muted" id="scopeNote"></div>
   </div>
 </section>

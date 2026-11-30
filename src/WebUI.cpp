@@ -303,6 +303,9 @@ int wsClients() { return ws.count(); }
 }  // namespace WebUI
 
 // Called by the scope task with a finished binary frame
+// Frames are disposable: drop one rather than let a slow browser queue them until the heap runs out.
 void webSendScopeFrame(const uint8_t* data, size_t len) {
-  if (ws.count() && ws.availableForWriteAll()) ws.binaryAll(data, len);
+  if (!ws.count() || !ws.availableForWriteAll()) return;
+  if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < len + 16384) return;
+  ws.binaryAll(data, len);
 }

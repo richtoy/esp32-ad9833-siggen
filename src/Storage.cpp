@@ -11,7 +11,8 @@ template <typename T>
 bool loadBlob(const char* ns, const char* key, T& out) {
   Preferences p;
   if (!p.begin(ns, false)) return false;   // RW: read-only fails (and logs) if ns never written
-  bool ok = p.getBytesLength(key) == sizeof(T) && p.getBytes(key, &out, sizeof(T)) == sizeof(T);
+  bool ok = p.isKey(key) &&   // silent check; getBytesLength logs an error if the key is missing
+            p.getBytesLength(key) == sizeof(T) && p.getBytes(key, &out, sizeof(T)) == sizeof(T);
   p.end();
   return ok;
 }

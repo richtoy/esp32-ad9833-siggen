@@ -236,6 +236,25 @@ qsa('#viewSeg button').forEach(b => b.onclick = () => {
   drawScope();
 });
 
+// ---- peak hold (browser side only) ----
+// FFT: 'off' | 'all' (max of every bin) | 'peaks' (three biggest peaks seen). Scope: min/max envelope.
+const hold = { fft: 'off', scope: false, spec: null, specRate: 0, peaks: [], env: null, envKey: '', envRate: 0 };
+// The measured sample rate jitters a little every frame; only a real change (timebase, ETS) resets a hold
+const rateChanged = (a, b) => !(a > 0) || Math.abs(a - b) > 0.02 * a;
+try { hold.fft = localStorage.getItem('fftHold') || 'off'; hold.scope = localStorage.getItem('scopeHold') === '1'; } catch (e) {}
+$('fftHold').value = hold.fft;
+$('scopeHold').checked = hold.scope;
+function clearHold() { hold.spec = null; hold.peaks = []; hold.env = null; }
+$('fftHold').onchange = () => {
+  hold.fft = $('fftHold').value; clearHold(); drawScope();
+  try { localStorage.setItem('fftHold', hold.fft); } catch (e) {}
+};
+$('scopeHold').onchange = () => {
+  hold.scope = $('scopeHold').checked; hold.env = null; drawScope();
+  try { localStorage.setItem('scopeHold', hold.scope ? '1' : '0'); } catch (e) {}
+};
+$('holdClear').onclick = () => { clearHold(); drawScope(); };
+
 function parseFrame(buf) {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x31504353) return;
@@ -246,6 +265,7 @@ function parseFrame(buf) {
     rms: dv.getFloat32(28, true), freq: dv.getFloat32(32, true), duty: dv.getFloat32(36, true),
     mv: new Uint16Array(buf.slice(40, 40 + n * 2))
   };
+  frame.fresh = true;
   if ($('tab-scope').classList.contains('active')) drawScope();
 }
 
@@ -267,6 +287,23 @@ function drawScope() {
     grid(ctx, W, H, 10, 8);
     const vdiv = +$('vdiv').value;
     const y = mv => H / 2 - ((mv / 1000 - f.mean) * g / vdiv) * (H / 8);
+    if (hold.scope) {
+      const key = `${n}|${ets}`;                           // timebase change -> start a new envelope
+      if (!hold.env || hold.envKey !== key || rateChanged(hold.envRate, f.rate)) {
+        hold.envKey = key; hold.envRate = f.rate; hold.env = { hi: new Float32Array(n).fill(-1e9), lo: new Float32Array(n).fill(1e9) };
+      }
+      const e = hold.env;
+      if (f.fresh) for (let i = 0; i < n; i++) {
+        const v = (f.mv[i] / 1000 - f.mean) * g;                  // volts AC, so V/div changes keep the hold
+        if (v > e.hi[i]) e.hi[i] = v;
+        if (v < e.lo[i]) e.lo[i] = v;
+      }
+      const yv = v => H / 2 - (v / vdiv) * (H / 8);
+      ctx.fillStyle = '#f2d43433'; ctx.strokeStyle = '#f2d43488'; ctx.lineWidth = 1; ctx.beginPath();
+      for (let i = 0; i < n; i++) { const X = i * W / (n - 1); i ? ctx.lineTo(X, yv(e.hi[i])) : ctx.moveTo(X, yv(e.hi[i])); }
+      for (let i = n - 1; i >= 0; i--) ctx.lineTo(i * W / (n - 1), yv(e.lo[i]));
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
     ctx.strokeStyle = '#f2d434'; ctx.lineWidth = 2; ctx.beginPath();
     for (let i = 0; i < n; i++) { const X = i * W / (n - 1), Y = y(f.mv[i]); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); }
     ctx.stroke();
@@ -282,6 +319,7 @@ function drawScope() {
     ctx.fillStyle = '#8a97a6'; ctx.font = '14px monospace';
     ctx.fillText(`${fmtT(n / f.rate / 10)}/div   ${vdiv} V/div   ${ets ? 'ETS (2 periods)' : (f.rate / 1000).toFixed(1) + ' kS/s'}`, 8, H - 8);
   } else drawFFT(ctx, W, H, f, g);
+  f.fresh = false;
   renderMeas(f, g);
 }
 
@@ -314,21 +352,70 @@ function drawFFT(ctx, W, H, f, g) {
   }
   fft(re, im);
   const top = 10, bot = -90, half = N / 2;
-  let pk = 1, pkDb = -999;
-  ctx.strokeStyle = '#3ecf6e'; ctx.lineWidth = 1.5; ctx.beginPath();
-  for (let k = 1; k < half; k++) {
-    const amp = 2 * Math.hypot(re[k], im[k]) / wsum / Math.SQRT2;    // RMS volts
-    const db = 20 * Math.log10(amp + 1e-9);
-    if (db > pkDb) { pkDb = db; pk = k; }
-    const X = k * W / half, Y = (top - db) / (top - bot) * H;
-    k > 1 ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
-  }
-  ctx.stroke();
   const binHz = f.rate / N;
+  const dbs = new Float64Array(half);
+  const Yof = db => (top - db) / (top - bot) * H;
+  for (let k = 1; k < half; k++)
+    dbs[k] = 20 * Math.log10(2 * Math.hypot(re[k], im[k]) / wsum / Math.SQRT2 + 1e-9);   // dBV (RMS)
+
+  if (rateChanged(hold.specRate, f.rate)) { hold.spec = null; hold.peaks = []; hold.specRate = f.rate; }   // bins moved
+  if (hold.fft === 'all') {
+    if (!hold.spec) hold.spec = Float64Array.from(dbs);
+    else if (f.fresh) for (let k = 1; k < half; k++) hold.spec[k] = Math.max(hold.spec[k], dbs[k]);
+    ctx.strokeStyle = '#e8675599'; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (let k = 1; k < half; k++) { const X = k * W / half, Y = Yof(hold.spec[k]); k > 1 ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); }
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#3ecf6e'; ctx.lineWidth = 1.5; ctx.beginPath();
+  for (let k = 1; k < half; k++) { const X = k * W / half, Y = Yof(dbs[k]); k > 1 ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); }
+  ctx.stroke();
   ctx.fillStyle = '#8a97a6'; ctx.font = '14px monospace';
   ctx.fillText(`0 … ${fmtF(f.rate / 2)}   ${fmtF(f.rate / 20)}/div   10 dB/div (top +10 dBV)`, 8, H - 8);
-  ctx.fillStyle = '#3ecf6e';
-  ctx.fillText(`peak ${fmtF(pk * binHz)}  ${pkDb.toFixed(1)} dBV`, 8, 18);
+
+  // Labelled peaks: from the live trace, the held trace ('all'), or the biggest peaks ever seen ('peaks')
+  let peaks = findPeaks(hold.fft === 'all' ? hold.spec : dbs, half, bot, binHz);
+  if (hold.fft === 'peaks') {
+    if (f.fresh) hold.peaks = mergePeaks(hold.peaks.concat(peaks), 4 * binHz);
+    peaks = hold.peaks;
+  }
+  const cols = ['#3ecf6e', '#f5b942', '#5ab4ff'], tag = hold.fft === 'off' ? '' : ' (hold)';
+  peaks.forEach((p, i) => {
+    const X = p.hz / binHz * W / half, Y = Yof(p.db);
+    ctx.fillStyle = cols[i];
+    ctx.beginPath(); ctx.moveTo(X, Y - 3); ctx.lineTo(X - 5, Y - 11); ctx.lineTo(X + 5, Y - 11); ctx.fill();
+    ctx.font = '12px monospace';
+    const tw = ctx.measureText(`${i + 1}`).width;
+    ctx.fillText(`${i + 1}`, Math.min(W - tw - 2, Math.max(2, X - tw / 2)), Y - 14);
+    ctx.font = '14px monospace';
+    ctx.fillText(`${i + 1}: ${fmtF(p.hz)}  ${p.db.toFixed(1)} dBV${tag}`, 8, 18 + i * 17);
+  });
+}
+
+// Three strongest distinct peaks; frequency refined by parabolic interpolation of the dB curve
+function findPeaks(dbs, half, floor, binHz) {
+  const cand = [];
+  for (let k = 2; k < half - 1; k++)
+    if (dbs[k] > dbs[k - 1] && dbs[k] >= dbs[k + 1] && dbs[k] > floor + 10) cand.push(k);
+  cand.sort((a, b) => dbs[b] - dbs[a]);
+  const peaks = [];
+  for (const k of cand) {
+    if (peaks.length === 3) break;
+    if (peaks.some(p => Math.abs(p.k - k) <= 4)) continue;          // same Hann main lobe / skirt
+    if (peaks.length && dbs[k] < peaks[0].db - 60) break;          // ignore the noise floor
+    const a = dbs[k - 1], b = dbs[k], c = dbs[k + 1], den = a - 2 * b + c;
+    const d = den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0;
+    peaks.push({ k, hz: (k + d) * binHz, db: b - 0.25 * (a - c) * d });
+  }
+  return peaks;
+}
+// Keep the three biggest peaks, treating peaks closer than minSep Hz as the same one
+function mergePeaks(list, minSep) {
+  const out = [];
+  for (const p of list.slice().sort((a, b) => b.db - a.db)) {
+    if (out.length === 3) break;
+    if (!out.some(q => Math.abs(q.hz - p.hz) < minSep)) out.push(p);
+  }
+  return out;
 }
 
 function renderMeas(f, g) {
