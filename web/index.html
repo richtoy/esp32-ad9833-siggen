@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SigGen</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">SigGen <span class="sub">AD9833 · ESP32</span></div>
+  <div class="hdr-right">
+    <span id="netInfo"></span>
+    <span id="conn" class="pill bad">offline</span>
+  </div>
+</header>
+
+<!-- ============ Hotspot landing / Wi-Fi setup ============ -->
+<div id="portal" class="overlay hidden">
+  <div class="card portal-card">
+    <h2>Connected to the SigGen hotspot</h2>
+    <div id="portalChoice">
+      <p>How would you like to control the signal generator?</p>
+      <button class="big" id="btnStayAp">Control it from this device<br><small>stay on the hotspot</small></button>
+      <button class="big alt" id="btnJoinWifi">Connect SigGen to my Wi-Fi<br><small>control it from any device on your network</small></button>
+    </div>
+    <div id="wifiPanel" class="hidden">
+      <div class="row between"><h3>Choose a network</h3><button id="btnRescan" class="small">Rescan</button></div>
+      <ul id="netList" class="netlist"><li class="muted">Scanning…</li></ul>
+      <label>Network <input id="wSsid" placeholder="SSID"></label>
+      <label>Password <input id="wPass" type="password" placeholder="password"></label>
+      <label class="inline"><input type="checkbox" id="wShow"> show password</label>
+      <div class="row"><button id="btnConnect">Connect</button><button id="btnWifiBack" class="ghost">Back</button></div>
+      <div id="wifiMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<nav id="tabs">
+  <button data-tab="gen" class="active">Generator</button>
+  <button data-tab="regs">Registers &amp; Power</button>
+  <button data-tab="mod">Modulation</button>
+  <button data-tab="sweep">Sweep</button>
+  <button data-tab="scope">Scope</button>
+  <button data-tab="cal">Calibrate</button>
+  <button data-tab="presets">Presets</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<main>
+<!-- ============ Generator ============ -->
+<section id="tab-gen" class="tab active">
+  <div class="card">
+    <div class="freqdisp" id="freqDisp" title="Scroll or use the arrow buttons to tune">1.000000 kHz</div>
+    <div class="muted center" id="freqSub">FREQ0 active · resolution 0.093 Hz</div>
+    <div class="row center wrap">
+      <input id="fIn" type="number" step="any" min="0" value="1000">
+      <select id="fUnit"><option value="1">Hz</option><option value="1000" selected>kHz</option><option value="1000000">MHz</option></select>
+      <button id="fSet">Set</button>
+    </div>
+    <div class="row center wrap">
+      <span class="muted">Step</span>
+      <select id="fStep">
+        <option value="0.1">0.1 Hz</option><option value="1">1 Hz</option><option value="10">10 Hz</option>
+        <option value="100" selected>100 Hz</option><option value="1000">1 kHz</option><option value="10000">10 kHz</option>
+        <option value="100000">100 kHz</option><option value="1000000">1 MHz</option>
+      </select>
+      <button id="fDown">−</button><button id="fUp">+</button>
+      <button id="fHalf">÷2</button><button id="fDouble">×2</button>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Waveform</h3>
+    <div class="seg" id="waveSeg">
+      <button data-wave="sine">∿ Sine</button>
+      <button data-wave="triangle">⋀ Triangle</button>
+      <button data-wave="square">⊓ Square</button>
+      <button data-wave="square2">⊓ Square ÷2</button>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Amplitude &amp; output</h3>
+    <div class="row wrap">
+      <input type="range" id="amp" min="0" max="255" value="128" class="grow">
+      <span id="ampVal" class="mono">128</span>
+    </div>
+    <div class="row wrap" id="vppRow">
+      <span class="muted" id="vppEst">Calibrate to set amplitude in volts</span>
+      <input id="vppIn" type="number" step="0.01" min="0" placeholder="Vpp" class="hidden">
+      <button id="vppSet" class="hidden">Set Vpp</button>
+    </div>
+    <div class="row wrap">
+      <button id="outBtn" class="toggle">Output ON</button>
+      <label>Phase (active) <input id="phIn" type="number" step="0.1" min="0" max="360"> °</label>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Registers & power ============ -->
+<section id="tab-regs" class="tab">
+  <div class="card grid2">
+    <div>
+      <h3>Frequency registers</h3>
+      <label><input type="radio" name="fsel" value="0"> FREQ0 <input id="f0" type="number" step="any"> Hz</label>
+      <label><input type="radio" name="fsel" value="1"> FREQ1 <input id="f1" type="number" step="any"> Hz</label>
+    </div>
+    <div>
+      <h3>Phase registers</h3>
+      <label><input type="radio" name="psel" value="0"> PHASE0 <input id="p0" type="number" step="0.088"> °</label>
+      <label><input type="radio" name="psel" value="1"> PHASE1 <input id="p1" type="number" step="0.088"> °</label>
+    </div>
+  </div>
+  <div class="row"><button id="regApply">Apply registers</button></div>
+  <div class="card">
+    <h3>Control word</h3>
+    <div class="mono" id="ctrlWord">0x2000</div>
+    <div id="ctrlBits" class="bits"></div>
+  </div>
+  <div class="card">
+    <h3>Power</h3>
+    <label class="inline"><input type="checkbox" id="slpM"> SLEEP1 — stop internal clock (output freezes)</label>
+    <label class="inline"><input type="checkbox" id="slpD"> SLEEP12 — power down DAC (square waves only)</label>
+    <label>Crystal trim <input id="trim" type="number" step="0.1"> ppm</label>
+    <div class="muted" id="batInfo"></div>
+  </div>
+</section>
+
+<!-- ============ Modulation ============ -->
+<section id="tab-mod" class="tab">
+  <div class="card">
+    <h3>FSK / PSK keying</h3>
+    <p class="muted">FSK switches between FREQ0 and FREQ1; PSK switches between PHASE0 and PHASE1 (set them on the Registers tab). A sync pulse follows each symbol on GPIO17.</p>
+    <div class="seg" id="modSeg">
+      <button data-mod="0">Off</button><button data-mod="1">FSK</button><button data-mod="2">PSK</button>
+    </div>
+    <label>Symbol rate <input id="modRate" type="number" step="0.1" min="0.1" max="5000"> symbols/s</label>
+    <label>Pattern <input id="pattern" maxlength="64" placeholder="empty = alternate, 0/1 bits, or text"></label>
+    <div class="row"><button id="modApply">Apply</button></div>
+  </div>
+</section>
+
+<!-- ============ Sweep ============ -->
+<section id="tab-sweep" class="tab">
+  <div class="card">
+    <h3>Frequency sweep</h3>
+    <div class="grid2">
+      <label>Start <input id="sw0" type="number" step="any"> Hz</label>
+      <label>Stop <input id="sw1" type="number" step="any"> Hz</label>
+      <label>Time <input id="swT" type="number" step="0.1" min="0.05"> s</label>
+      <label>Mode <select id="swMode"><option value="1">Single</option><option value="2">Repeat</option><option value="3">Up/down</option></select></label>
+      <label class="inline"><input type="checkbox" id="swLog"> Logarithmic</label>
+    </div>
+    <div class="row"><button id="swStart">Start sweep</button><button id="swStop" class="ghost">Stop</button></div>
+    <div class="progress"><div id="swBar"></div></div>
+    <div class="mono center" id="swNow">—</div>
+    <p class="muted">Steps 1000 times a second, phase-continuously (ping-pong between the two frequency registers). Sweep start pulse on GPIO17.</p>
+  </div>
+</section>
+
+<!-- ============ Scope ============ -->
+<section id="tab-scope" class="tab">
+  <div class="card scopecard">
+    <canvas id="scope" width="1000" height="420"></canvas>
+    <div class="meas" id="meas"></div>
+  </div>
+  <div class="card scope-ctl">
+    <div class="row wrap">
+      <button id="runBtn" class="toggle">Run</button>
+      <button id="singleBtn">Single</button>
+      <div class="seg small" id="viewSeg"><button data-view="time" class="active">Time</button><button data-view="fft">FFT</button></div>
+      <label>Time/div <select id="tdiv"></select></label>
+      <label>Volts/div <select id="vdiv">
+        <option value="0.05">50 mV</option><option value="0.1">100 mV</option><option value="0.2">200 mV</option>
+        <option value="0.5" selected>500 mV</option><option value="1">1 V</option><option value="2">2 V</option></select></label>
+    </div>
+    <div class="row wrap">
+      <label>Trigger <select id="trigMode"><option value="0">Auto</option><option value="1">Normal</option></select></label>
+      <label>Edge <select id="trigEdge"><option value="1">Rising</option><option value="0">Falling</option></select></label>
+      <label class="inline"><input type="checkbox" id="lvlAuto" checked> auto level</label>
+      <input type="range" id="lvl" min="0" max="3300" value="1650">
+      <span class="mono" id="lvlVal"></span>
+      <label class="inline" title="Fold many cycles of a repeating signal into one - shows waveforms far above the real sample rate"><input type="checkbox" id="ets"> Equivalent-time (ETS)</label>
+    </div>
+    <div class="muted" id="scopeNote"></div>
+  </div>
+</section>
+
+<!-- ============ Calibrate ============ -->
+<section id="tab-cal" class="tab">
+  <div class="card">
+    <h3>Scope input</h3>
+    <label>Probe gain <input id="probeGain" type="number" step="0.01" min="0.01"> × <span class="muted">(2 if you fitted a 1:2 divider)</span></label>
+    <label class="inline"><input type="checkbox" id="potInvert"> Higher pot value reduces output (invert)</label>
+    <div class="row"><button id="cfgSave">Save</button></div>
+  </div>
+  <div class="card">
+    <h3>Amplitude calibration</h3>
+    <p class="muted">Plays a 1 kHz sine, steps the digital pot through its range and measures the output with the scope, so the amplitude can be set in volts. Takes about 10 s. Needs the module output connected to the scope input.</p>
+    <div class="row"><button id="calRun">Run calibration</button><button id="calClear" class="ghost">Clear</button></div>
+    <div class="progress"><div id="calBar"></div></div>
+    <canvas id="calChart" width="600" height="220"></canvas>
+  </div>
+</section>
+
+<!-- ============ Presets ============ -->
+<section id="tab-presets" class="tab">
+  <div class="card">
+    <h3>Presets</h3>
+    <table id="presetTable"></table>
+  </div>
+</section>
+
+<!-- ============ Settings ============ -->
+<section id="tab-settings" class="tab">
+  <div class="card">
+    <h3>Network</h3>
+    <div id="netDetail" class="mono"></div>
+    <div class="row wrap">
+      <button id="btnChangeWifi">Change Wi-Fi</button>
+      <button id="btnHotspot" class="ghost">Turn hotspot on</button>
+      <button id="btnForget" class="danger">Forget Wi-Fi &amp; restart</button>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Firmware update</h3>
+    <p class="muted">Upload <span class="mono">.pio/build/tdisplay/firmware.bin</span></p>
+    <div class="row wrap"><input type="file" id="otaFile" accept=".bin"><button id="otaBtn">Upload</button></div>
+    <div class="progress"><div id="otaBar"></div></div>
+    <div id="otaMsg" class="msg"></div>
+  </div>
+  <div class="card muted" id="sysInfo"></div>
+</section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
