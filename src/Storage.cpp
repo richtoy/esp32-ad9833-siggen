@@ -1,16 +1,27 @@
+/**
+ * @file    Storage.cpp
+ * @brief   NVS persistence using the Arduino Preferences library.
+ *
+ * Namespaces: "net" (Wi-Fi credentials), "gen" (autosaved GenState),
+ * "cfg" (DeviceSettings), "cal" (AmpCal), "presets" (keys p0..p9).
+ * Structs are stored as raw byte blobs; a blob whose size no longer matches
+ * the struct (after a firmware change) is treated as absent.
+ */
 #include "Storage.h"
 #include <Preferences.h>
 
 namespace {
+/// A preset as stored in flash: a display name plus the full generator state.
 struct PresetBlob {
   char name[24];
   GenState gen;
 };
 
+/// Read a struct blob; returns false if missing or the size does not match.
 template <typename T>
 bool loadBlob(const char* ns, const char* key, T& out) {
   Preferences p;
-  if (!p.begin(ns, false)) return false;   // RW: read-only fails (and logs) if ns never written
+  if (!p.begin(ns, true)) return false;
   bool ok = p.getBytesLength(key) == sizeof(T) && p.getBytes(key, &out, sizeof(T)) == sizeof(T);
   p.end();
   return ok;
@@ -29,7 +40,7 @@ namespace Storage {
 
 bool loadWifi(String& ssid, String& pass) {
   Preferences p;
-  if (!p.begin("net", false)) return false;
+  if (!p.begin("net", true)) return false;
   ssid = p.getString("ssid", "");
   pass = p.getString("pass", "");
   p.end();

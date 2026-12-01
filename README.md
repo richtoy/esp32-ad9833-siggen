@@ -5,6 +5,10 @@ offers its own hotspot or joins your Wi-Fi network. A web page controls every fe
 of the AD9833 + MCP41010 module, and the ESP32's ADC samples the output so you can
 see it live in the browser.
 
+- **[Design overview](docs/OVERVIEW.md)**: architecture, tasks, Wi-Fi state machine,
+  WebSocket protocol, scope processing.
+- **[Breadboard layout](docs/breadboard.svg)**: the 3-wire mini-breadboard build.
+
 ## Build & flash
 
 1. Install **VS Code + PlatformIO** (or the PlatformIO CLI).
@@ -17,10 +21,12 @@ see it live in the browser.
 Core 4.0 is now the default, but it breaks the TFT_eSPI display library, so don't
 switch to `stable` until TFT_eSPI is updated.
 
-Tested: compiles cleanly (RAM 23 %, flash 61 % of the OTA slot). It has **not** been run on
-hardware yet, so treat the first power-up as a bring-up session.
+Status: builds cleanly (RAM 23 %, flash 61 % of the OTA slot) and is running on a
+T-Display with the AD9833/MCP41010 module, reachable at http://siggen.local.
 
 ## Wiring — mini breadboard (170 holes), 3 jumper wires
+
+![Breadboard layout](docs/breadboard.svg)
 
 Rows 1–17, columns a–e | gap | f–j. The T-Display goes in rows **6–17**, screen up,
 USB end at row 17 hanging off the end of the board. Its pins go in columns **b** and **i**,
@@ -119,3 +125,8 @@ waveforms up to a few hundred kHz. Treat it as a monitor, not a lab scope.
 | `src/WebUI.*` | HTTP + WebSocket, calibration, presets, OTA |
 | `src/Display.*` | TTGO screens and buttons |
 | `web/` | Browser UI (embedded into the firmware at build time) |
+| `docs/` | Design overview and breadboard drawing |
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
