@@ -9,6 +9,8 @@ see it live in the browser.
   WebSocket protocol, scope processing.
 - **[Breadboard layout](docs/breadboard.svg)**: the 3-wire mini-breadboard build.
 
+![The finished build: T-Display with the AD9833/MCP41010 module plugged in beside it on a mini breadboard](docs/hardware.jpg)
+
 ![Scope view: 1 kHz sine from the AD9833, captured by the ESP32 ADC](docs/screenshots/scope.jpg)
 
 | Generator | FFT with peak labels |
