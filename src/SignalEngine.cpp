@@ -1,3 +1,13 @@
+/**
+ * @file    SignalEngine.cpp
+ * @brief   Owns the generator hardware and runs sweeps and FSK/PSK keying.
+ *
+ * Threading: every public method takes a recursive mutex, so the web server
+ * task, the display/loop task, the calibration task and the engine's own
+ * task can all call in safely. Timed work (sweep steps, keying symbols) is
+ * driven by a periodic esp_timer that only notifies the engine task; the SPI
+ * writes happen in that task, never in the timer callback.
+ */
 #include "SignalEngine.h"
 #include "config.h"
 #include <esp_timer.h>
@@ -5,14 +15,18 @@
 
 SignalEngine engine;
 
+/// Sweep frequency-update period: 1 ms = 1000 steps per second.
 static constexpr uint32_t SWEEP_TICK_US = 1000;   // 1 kHz frequency-update rate
 
+/// RAII helper for the engine's recursive mutex.
 struct Lock {
   SemaphoreHandle_t m;
   explicit Lock(SemaphoreHandle_t mm) : m(mm) { xSemaphoreTakeRecursive(m, portMAX_DELAY); }
   ~Lock() { xSemaphoreGiveRecursive(m); }
 };
 
+// Start the HSPI bus on the module pins, initialise both chips, and create
+// the tick timer and the engine task (core 1, above the web/loop tasks).
 void SignalEngine::begin() {
   mtx_ = xSemaphoreCreateRecursiveMutex();
   pinMode(PIN_SYNC_OUT, OUTPUT);
@@ -29,11 +43,13 @@ void SignalEngine::begin() {
   xTaskCreatePinnedToCore(taskThunk, "gen", 4096, this, 5, &task_, 1);
 }
 
+// esp_timer callback: keep it tiny - just wake the engine task.
 void SignalEngine::timerCb(void* p) {
   auto* self = static_cast<SignalEngine*>(p);
   xTaskNotifyGive(self->task_);
 }
 
+// Engine task: one sweep or keying step per timer tick.
 void SignalEngine::task() {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -52,6 +68,8 @@ void SignalEngine::setSettings(const DeviceSettings& s) {
   writePot();
 }
 
+// Build the AD9833 control word from the current settings.
+// reset = true forces RESET (used while loading registers).
 uint16_t SignalEngine::ctrlWord(bool reset) {
   uint16_t c = AD9833::B28;
   switch (gen_.wave) {
@@ -69,12 +87,16 @@ uint16_t SignalEngine::ctrlWord(bool reset) {
   return c;
 }
 
+// Output off -> pot shutdown (wiper to terminal B), otherwise write the
+// wiper, honouring the per-module inversion setting.
 void SignalEngine::writePot() {
   if (!gen_.output) { pot_.shutdown(); return; }
   uint8_t v = cfg_.potInvert ? 255 - gen_.amp : gen_.amp;
   pot_.write(v);
 }
 
+// Push the complete GenState to the hardware. The chip is held in RESET while
+// the registers load so no intermediate frequency ever reaches the output.
 void SignalEngine::writeAll() {
   ad_.setMclk(AD9833_MCLK_HZ * (1.0 + gen_.trimPpm * 1e-6));
   ad_.setControl(ctrlWord(true));               // hold in reset while loading
@@ -96,10 +118,13 @@ void SignalEngine::stopTimer() {
   digitalWrite(PIN_SYNC_OUT, LOW);
 }
 
+// Replace all settings. Stops any running sweep/keying, writes the hardware,
+// then starts a sweep (priority) or keying if requested.
 void SignalEngine::apply(const GenState& g) {
   Lock l(mtx_);
   stopTimer();
-  sweepActive_ = modActive_ = false;
+  sweepActive_ = false;
+  modActive_ = false;
   gen_ = g;
   writeAll();
 
@@ -123,6 +148,9 @@ void SignalEngine::stopSweep() {
   apply(gen_);
 }
 
+// One sweep step. Position x (0..1) comes from elapsed time, so the sweep keeps
+// its duration even if a tick is late. The next frequency goes into the idle
+// register and FSELECT flips to it: the switch is phase-continuous (no glitch).
 void SignalEngine::sweepTick() {
   double T = gen_.sweepTime;
   double t = (esp_timer_get_time() - sweepT0_) * 1e-6;
@@ -157,6 +185,9 @@ void SignalEngine::sweepTick() {
   curFreq_ = f;
 }
 
+// One keying symbol: choose 0/1 from the pattern (alternating, explicit bits, or
+// text sent as 8-bit ASCII MSB-first), then flip FSELECT (FSK) or PSELECT (PSK).
+// The stored fsel/psel are restored so the user's settings are unchanged.
 void SignalEngine::modTick() {
   // Symbol source: explicit '0'/'1' pattern, text (sent as 8-bit ASCII, MSB first), or alternate
   const char* p = gen_.pattern;
@@ -182,16 +213,19 @@ void SignalEngine::modTick() {
   digitalWrite(PIN_SYNC_OUT, modSym_);
 }
 
+// Calibration helper: set the pot without touching anything else.
 void SignalEngine::setAmplitudeRaw(uint8_t v) {
   Lock l(mtx_);
   gen_.amp = v;
   writePot();
 }
 
+// Calibration helper: plain sine (or other wave) on FREQ0, output on, no sweep/keying.
 void SignalEngine::setTestTone(double hz, Wave w) {
   Lock l(mtx_);
   stopTimer();
-  sweepActive_ = modActive_ = false;
+  sweepActive_ = false;
+  modActive_ = false;
   gen_.sweep = SweepMode::Off;
   gen_.mod = ModMode::None;
   gen_.freq[0] = hz;

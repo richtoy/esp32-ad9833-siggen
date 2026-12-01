@@ -1,4 +1,15 @@
-// SigGen web UI - talks to the ESP32 over one WebSocket (/ws)
+/**
+ * SigGen web UI (served by the ESP32, embedded at build time).
+ *
+ * One WebSocket (/ws) carries everything: JSON commands to the device, JSON
+ * "state" and "status" messages back, and binary scope frames (40-byte header +
+ * uint16 millivolts, see Scope.h). Wi-Fi setup uses plain HTTP (/api/*) because
+ * the WebSocket can drop while the hotspot changes channel.
+ *
+ * Sections: helpers, websocket, tabs, state rendering, generator, registers,
+ * modulation and sweep, scope (drawing + FFT), calibration, presets,
+ * hotspot portal, OTA.
+ */
 'use strict';
 const $ = id => document.getElementById(id);
 const qsa = (s, el = document) => [...el.querySelectorAll(s)];
@@ -38,11 +49,7 @@ const setGen = o => send(Object.assign({ cmd: 'set' }, o));
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => {
-    $('conn').textContent = 'online'; $('conn').className = 'pill ok';
-    send({ cmd: 'get' });
-    send({ cmd: 'scopeView', active: $('tab-scope').classList.contains('active') });
-  };
+  ws.onopen = () => { $('conn').textContent = 'online'; $('conn').className = 'pill ok'; send({ cmd: 'get' }); };
   ws.onclose = () => { $('conn').textContent = 'offline'; $('conn').className = 'pill bad'; setTimeout(connect, 1500); };
   ws.onmessage = ev => {
     if (typeof ev.data === 'string') {
@@ -57,7 +64,6 @@ function connect() {
 qsa('#tabs button').forEach(b => b.onclick = () => {
   qsa('#tabs button').forEach(x => x.classList.toggle('active', x === b));
   qsa('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
-  send({ cmd: 'scopeView', active: b.dataset.tab === 'scope' });
   if (b.dataset.tab === 'cal') drawCal();
 });
 

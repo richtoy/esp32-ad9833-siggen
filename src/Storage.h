@@ -1,11 +1,18 @@
+/**
+ * @file    Storage.h
+ * @brief   Flash (NVS) persistence for Wi-Fi credentials, generator state,
+ *          device settings, amplitude calibration and 10 named presets.
+ *
+ * Each call opens its own Preferences handle, so it is safe from any task.
+ */
 #pragma once
 #include <Arduino.h>
 #include "State.h"
 
 #define PRESET_SLOTS 10
 
-// NVS (flash) persistence. Each call opens its own Preferences handle,
-// so it is safe to call from different tasks.
+
+
 namespace Storage {
 bool loadWifi(String& ssid, String& pass);
 void saveWifi(const String& ssid, const String& pass);

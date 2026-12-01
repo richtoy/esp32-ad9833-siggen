@@ -1,5 +1,11 @@
-// ESP32 AD9833 + MCP41010 signal generator with web control and scope
-// Board: LilyGO/TTGO T-Display.  See README.md for wiring and use.
+/**
+ * @file    main.cpp
+ * @brief   SigGen entry point: boot sequence and the Arduino loop.
+ *
+ * Boot order matters: the engine starts first so the output is defined before
+ * Wi-Fi comes up; settings are restored but sweeps/keying are never resumed
+ * automatically.
+ */
 
 #include <Arduino.h>
 #include "config.h"

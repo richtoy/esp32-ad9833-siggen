@@ -1,3 +1,20 @@
+/**
+ * @file    Scope.cpp
+ * @brief   ESP32 ADC "monitor scope": DMA capture, trigger, measurements,
+ *          equivalent-time sampling and battery reading.
+ *
+ * Capture uses the ESP-IDF adc_continuous driver (I2S/DMA on the classic ESP32)
+ * on one ADC1 channel. Each frame:
+ *   1. drain stale DMA data, then capture SCOPE_CAPTURE fresh samples
+ *      (averaging `decim_` raw conversions per sample for slow timebases);
+ *   2. measure min/max/mean/RMS, and frequency + duty from mean crossings;
+ *   3. find the trigger, cut a SCOPE_POINTS window, convert to millivolts;
+ *   4. send a binary frame to the web layer and keep a mini trace for the display.
+ *
+ * The ESP32's real ADC rate differs from the requested one, so the rate is
+ * measured from DMA arrival times and smoothed; all time and frequency figures
+ * use the measured rate.
+ */
 #include "Scope.h"
 #include "config.h"
 #include "SignalEngine.h"
@@ -10,6 +27,7 @@
 
 Scope scope;
 
+/// DMA conversion frame size: 512 bytes = 256 two-byte samples.
 static constexpr uint32_t FRAME_BYTES = 512;        // DMA conversion frame (256 samples)
 static constexpr int ETS_SAMPLES = 3000;
 static constexpr int HYST_RAW = 25;
@@ -17,6 +35,8 @@ static constexpr int HYST_RAW = 25;
 #define ADC_H ((adc_continuous_handle_t)adc_)
 #define CALI_H ((adc_cali_handle_t)cali_)
 
+// Build a raw->millivolt lookup table from the eFuse calibration (line fitting
+// on the classic ESP32), so per-sample conversion is a table read.
 void Scope::begin(FrameCb cb) {
   cb_ = cb;
   mtx_ = xSemaphoreCreateMutex();
@@ -67,6 +87,7 @@ int Scope::miniTrace(float* out, int maxPts) {
   return n;
 }
 
+// Inverse of the lookup table (binary search): trigger level in mV -> raw counts.
 uint16_t Scope::mvToRaw(float mv) {
   int lo = 0, hi = 4095;
   while (lo < hi) {
@@ -76,6 +97,7 @@ uint16_t Scope::mvToRaw(float mv) {
   return lo;
 }
 
+// (Re)create the continuous ADC driver for one channel at the given rate.
 bool Scope::startAdc(uint32_t rate) {
   stopAdc();
   adc_continuous_handle_cfg_t hc = {};
@@ -112,6 +134,8 @@ void Scope::stopAdc() {
   adc_ = nullptr;
 }
 
+// Rate measurement: the first DMA read only marks the start time; samples from
+// later reads divided by the elapsed time give the real conversion rate.
 // Collect `count` samples (each the average of `decim` raw conversions).
 bool Scope::capture(uint16_t* dst, int count, uint32_t decim, float& rateOut) {
   uint8_t buf[FRAME_BYTES];
@@ -130,10 +154,14 @@ bool Scope::capture(uint16_t* dst, int count, uint32_t decim, float& rateOut) {
     }
     int64_t now = esp_timer_get_time();
     uint32_t chunkSamples = 0;
-    for (uint32_t i = 0; i + 1 < got && n < count; i += SOC_ADC_DIGI_RESULT_BYTES) {
+    // Walk the whole DMA chunk even after the capture is full: the rate estimate
+    // pairs this chunk's arrival time with ALL of its samples. (Stopping early
+    // undercounted the final chunk and read the rate ~3% low.)
+    for (uint32_t i = 0; i + 1 < got; i += SOC_ADC_DIGI_RESULT_BYTES) {
       auto* p = (adc_digi_output_data_t*)&buf[i];
       if (p->type1.channel != SCOPE_ADC_CHANNEL) continue;
       chunkSamples++;
+      if (n >= count) continue;
       acc += p->type1.data;
       if (++accN >= decim) {
         dst[n++] = (uint16_t)((acc + accN / 2) / accN);
@@ -153,6 +181,9 @@ bool Scope::capture(uint16_t* dst, int count, uint32_t decim, float& rateOut) {
   return true;
 }
 
+// The battery pin is on ADC1 too, and ADC1 can't run one-shot and continuous at
+// the same time. So stop the scope driver, take 16 one-shot readings, and ask
+// the task to restart the scope driver.
 void Scope::readBattery() {
   bool wasRunning = adc_ != nullptr;
   stopAdc();
@@ -175,6 +206,8 @@ void Scope::readBattery() {
   if (wasRunning) reconfig_ = true;
 }
 
+// Scope task (core 1): runs only while someone is looking (browser, the display's
+// scope page, or calibration), so the ADC stays idle otherwise.
 void Scope::task() {
   readBattery();
   lastBat_ = millis();
@@ -198,6 +231,7 @@ void Scope::task() {
   }
 }
 
+// Capture and process one frame (see the file header for the steps).
 void Scope::process(bool etsMode) {
   ScopeConfig c = config();
   const int N = SCOPE_POINTS;

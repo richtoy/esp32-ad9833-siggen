@@ -1,3 +1,11 @@
+/**
+ * @file    Display.cpp
+ * @brief   T-Display user interface: four pages drawn into a full-screen sprite
+ *          (flicker-free, ~5 fps) plus short/long-press handling for both buttons.
+ *
+ * Pages: Network (addresses + QR code), Signal (frequency, waveform, mode),
+ * Scope (mini trace + measurements), System (supply, uptime, heap).
+ */
 #include "Display.h"
 #include "config.h"
 #include "NetManager.h"
@@ -18,6 +26,7 @@ int presetCursor = -1;
 
 const uint16_t C_BG = TFT_BLACK, C_FG = TFT_WHITE, C_ACC = 0x07FF, C_DIM = 0x7BEF, C_OK = 0x07E0, C_WARN = 0xFD20;
 
+/// Debounced button with short-press (released < 800 ms) and long-press events.
 struct Button {
   int pin; bool down = false; uint32_t t0 = 0; bool longFired = false;
   // returns 0 none, 1 short, 2 long
@@ -32,6 +41,7 @@ struct Button {
 };
 Button btnA{PIN_BTN_A}, btnB{PIN_BTN_B};
 
+/// Frequency with an auto-selected unit.
 String fmtFreq(double f) {
   char b[24];
   if (f >= 1e6) snprintf(b, sizeof(b), "%.6f MHz", f / 1e6);
@@ -40,6 +50,7 @@ String fmtFreq(double f) {
   return b;
 }
 
+/// Draw a QR code, picking the smallest version (3..6) that fits the text.
 void drawQr(const String& text, int x, int y, int maxPx) {
   QRCode qr;
   static uint8_t buf[256];
@@ -64,6 +75,8 @@ void header(const char* title) {
   for (int i = 0; i < PG_COUNT; i++) spr.fillCircle(200 + i * 10, 9, 3, i == page ? C_ACC : C_DIM);
 }
 
+// Hotspot: show SSID, password, IP and a Wi-Fi join QR code.
+// Station: show the LAN address, mDNS name and a QR code of the URL.
 void pageNet() {
   header("Network");
   spr.setTextFont(2);
@@ -173,7 +186,6 @@ namespace Display {
 void begin() {
   pinMode(PIN_BTN_A, INPUT_PULLUP);
   pinMode(PIN_BTN_B, INPUT);           // external pull-up on the board
-  pinMode(TFT_BL, OUTPUT);             // TFT_eSPI writes BL before setting its mode
   tft.init();
   tft.setRotation(1);                  // landscape, USB on the right
   tft.fillScreen(C_BG);

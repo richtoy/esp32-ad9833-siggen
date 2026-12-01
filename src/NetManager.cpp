@@ -1,3 +1,19 @@
+/**
+ * @file    NetManager.cpp
+ * @brief   Wi-Fi state machine with captive-portal hotspot fallback.
+ *
+ * States (see NetState):
+ *   StaConnecting -> StaRun            saved network joined
+ *   StaConnecting -> ApPortal          no network saved, or join timed out
+ *   ApPortal      -> ApStaTrying       user submitted a network from the portal
+ *   ApStaTrying   -> ApStaJoined       joined: credentials saved, hotspot kept 30 s
+ *   ApStaTrying   -> ApPortal          join failed (error shown in the portal)
+ *   ApStaJoined   -> StaRun            hotspot switched off
+ *   StaRun        -> ApPortal          saved network lost for 60 s (keeps retrying)
+ *
+ * In the hotspot states a DNS server answers every name with 192.168.4.1, so
+ * phones and laptops open the portal page automatically.
+ */
 #include "config.h"
 #include "NetManager.h"
 #include "Storage.h"
@@ -8,6 +24,8 @@
 NetManager net;
 static DNSServer dns;
 
+// Build the hotspot SSID from the MAC, then try the saved network or go straight
+// to the hotspot. forceAp skips the saved network (boot-button reset).
 void NetManager::begin(bool forceAp) {
   uint8_t mac[6];
   WiFi.macAddress(mac);
@@ -29,6 +47,8 @@ void NetManager::begin(bool forceAp) {
   }
 }
 
+// AP+STA mode: the STA side is needed for scanning and for joining while the
+// hotspot stays up.
 void NetManager::startAp() {
   WiFi.disconnect();
   WiFi.mode(WIFI_AP_STA);                         // STA side is needed for scanning
@@ -56,6 +76,7 @@ void NetManager::startMdns() {
   if (MDNS.begin(HOSTNAME)) MDNS.addService("http", "tcp", 80);
 }
 
+// Called from loop(): services captive DNS and advances the state machine.
 void NetManager::loop() {
   if (dnsRunning_) dns.processNextRequest();
   uint32_t now = millis();
@@ -111,6 +132,7 @@ void NetManager::loop() {
   }
 }
 
+// Asynchronous scan; results are read back with scanJson().
 void NetManager::startScan() {
   if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return;
   WiFi.scanDelete();
@@ -141,6 +163,8 @@ String NetManager::scanJson() {
   return out;
 }
 
+// Join a network from the portal while keeping the hotspot running, so the
+// browser can be told the new address before the hotspot disappears.
 void NetManager::connect(const String& ssid, const String& pass) {
   trySsid_ = ssid; tryPass_ = pass;
   lastError_ = "";

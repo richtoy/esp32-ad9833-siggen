@@ -1,3 +1,25 @@
+/**
+ * @file    WebUI.cpp
+ * @brief   Web server: static UI, captive-portal redirects, Wi-Fi setup API,
+ *          WebSocket control and scope streaming, amplitude calibration, OTA.
+ *
+ * HTTP routes
+ *   GET  /, /app.js, /style.css   embedded UI (from web/, see platformio.ini)
+ *   GET  /api/net                 network status JSON
+ *   GET  /api/scan[?start=1]      start and/or read a Wi-Fi scan
+ *   POST /api/connect             form fields ssid, pass
+ *   POST /api/forget              clear Wi-Fi credentials and reboot
+ *   POST /api/hotspot             switch the hotspot on
+ *   POST /update                  OTA firmware upload (multipart)
+ *   (OS captive-portal probe URLs redirect to /)
+ *
+ * WebSocket /ws
+ *   browser -> device  JSON commands: get, set, scope, settings, cal, calClear, preset
+ *   device -> browser  JSON "state" (full settings, on change) and "status"
+ *                      (live values, 1-4 Hz), plus binary scope frames
+ *                      (ScopeFrameHeader + uint16 millivolts).
+ * See docs/OVERVIEW.md for the field lists.
+ */
 #include "WebUI.h"
 #include "config.h"
 #include "NetManager.h"
@@ -19,7 +41,6 @@ AsyncWebSocket ws("/ws");
 
 volatile bool stateDirty = true;
 volatile bool genDirty = false;      // autosave pending
-volatile bool scopeViewActive = false;
 uint32_t genDirtyAt = 0;
 volatile bool calRunning = false;
 volatile int calProgress = 0;
@@ -45,6 +66,7 @@ void sendStatic(AsyncWebServerRequest* r, const char* type, const char* data) {
   r->send(res);
 }
 
+// Full settings snapshot, sent on connect and after every change.
 String stateJson() {
   JsonDocument d;
   d["t"] = "state";
@@ -84,6 +106,7 @@ String stateJson() {
   return out;
 }
 
+// Live values: network, supply voltage, current output frequency, calibration progress.
 String statusJson() {
   JsonDocument d;
   d["t"] = "status";
@@ -103,6 +126,9 @@ String statusJson() {
   return out;
 }
 
+// Amplitude calibration task: play a 1 kHz sine, step the pot through 18 values,
+// wait for 3 fresh scope frames at each, and record Vpp = 2*sqrt(2)*RMS
+// (RMS is far less noise-sensitive than max-min). Restores everything afterwards.
 void calTask(void*) {
   calRunning = true;
   calProgress = 0;
@@ -141,10 +167,10 @@ void calTask(void*) {
 template <typename T>
 void maybe(JsonVariantConst v, T& dst) { if (!v.isNull()) dst = v.as<T>(); }
 
+// Apply one WebSocket command. Only the fields present in the message change.
 void handleCommand(JsonDocument& d) {
   const char* cmd = d["cmd"] | "";
   if (!strcmp(cmd, "get")) { stateDirty = true; return; }
-  if (!strcmp(cmd, "scopeView")) { scopeViewActive = d["active"] | false; return; }
   if (calRunning) return;                     // ignore changes during calibration
 
   if (!strcmp(cmd, "set")) {
@@ -208,6 +234,8 @@ void onWs(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void
   }
 }
 
+// True when the browser asked for some other host name: a captive-portal probe
+// or an arbitrary site typed while on the hotspot.
 bool isCaptiveHost(AsyncWebServerRequest* r) {
   String h = r->host();
   return !(h == net.apIp().toString() || h.startsWith(HOSTNAME) || h == WiFi.localIP().toString());
@@ -280,10 +308,12 @@ void begin() {
   server.begin();
 }
 
+// Called from loop(): broadcasts, client clean-up, debounced autosave (3 s) and
+// delayed reboots requested by the API.
 void loop() {
   static uint32_t lastStatus = 0, lastClean = 0;
   uint32_t now = millis();
-  scope.streamWanted = ws.count() > 0 && scopeViewActive;
+  scope.streamWanted = ws.count() > 0;
 
   if (stateDirty) { stateDirty = false; ws.textAll(stateJson()); }
   if (now - lastStatus > 1000 || (engine.sweeping() && now - lastStatus > 250) ||
